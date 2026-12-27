@@ -72,7 +72,10 @@ const MessengerPage = forwardRef<BunloopMessengerHandle, BunloopMessengerProps>(
     }));
 
     const receive = ({ nativeEvent: { url, data } }: WebViewMessageEvent) => {
-      if (httpsUrl(url)?.href !== pageUrl) return;
+      // Android's origin-aware bridge reports an origin. The legacy bridge
+      // reports the top-level page URL even for messages sent by an iframe.
+      const expected = Platform.OS === 'android' ? httpsUrl(pageUrl)?.origin : pageUrl;
+      if (url !== expected) return;
       try {
         const result = JSON.parse(data);
         if (result?.type === 'bunloop-reset') pending.get(result.id)?.(result.ok === true);

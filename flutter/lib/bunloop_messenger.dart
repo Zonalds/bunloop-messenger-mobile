@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -84,8 +85,7 @@ enum _Load { loading, loaded, failed }
 
 class _MessengerPageState extends State<_MessengerPage> {
   final _browser = WebViewController();
-  final _pending = <int, Completer<bool>>{};
-  int _nextRequest = 0;
+  final _pending = <String, Completer<bool>>{};
   _Load _state = _Load.loading;
 
   @override
@@ -175,7 +175,10 @@ class _MessengerPageState extends State<_MessengerPage> {
 
   Future<bool> _reset() async {
     if (_state != _Load.loaded) return false;
-    final id = ++_nextRequest;
+    // The JavaScript channel is also visible to embedded frames. Only the
+    // injected top-level script receives this one-time reset identifier.
+    final random = Random.secure();
+    final id = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
     final response = Completer<bool>();
     _pending[id] = response;
     try {
@@ -183,7 +186,7 @@ class _MessengerPageState extends State<_MessengerPage> {
         (() => {
           if (!($_pageCheck)) return;
           const reply = (ok) => BunloopHost.postMessage(JSON.stringify({
-            type: 'bunloop-reset', id: $id, ok: ok === true
+            type: 'bunloop-reset', id: ${jsonEncode(id)}, ok: ok === true
           }));
           Promise.resolve().then(() => window.Bunloop?.reset()).then(reply, () => reply(false));
         })();
@@ -206,7 +209,7 @@ class _MessengerPageState extends State<_MessengerPage> {
     } on FormatException {
       return;
     }
-    if (data case {'type': 'bunloop-reset', 'id': int id, 'ok': bool ok}) {
+    if (data case {'type': 'bunloop-reset', 'id': String id, 'ok': bool ok}) {
       _pending.remove(id)?.complete(ok);
     }
   }
