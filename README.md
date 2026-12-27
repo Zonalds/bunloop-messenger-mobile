@@ -40,7 +40,15 @@ final class SupportViewController: UIViewController {
 
 ## Android
 
-The Android library supports Android 8.0 (API 26) and later. See the [Android API guide](android/messenger/README.md) for usage. Maven Central distribution is pending.
+The Android library supports Android 8.0 (API 26) and later. Include `mavenCentral()` in your Gradle repositories and add the dependency to your app module.
+
+```kotlin
+dependencies {
+    implementation("com.bunloop:messenger:0.1.0")
+}
+```
+
+[Android API guide](android/messenger/README.md) · [Maven Central package](https://central.sonatype.com/artifact/com.bunloop/messenger/0.1.0)
 
 ## Verify your integration
 
