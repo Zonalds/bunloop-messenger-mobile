@@ -1,0 +1,267 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+/// Host controls for one mounted [BunloopMessenger] view.
+class BunloopMessengerController {
+  _MessengerPageState? _view;
+
+  /// Opens the panel after the hosted page has initialized Messenger.
+  Future<void> open() async {
+    await _view?._command('open');
+  }
+
+  /// Closes the panel while keeping the widget connected in the foreground.
+  Future<void> close() async {
+    await _view?._command('close');
+  }
+
+  /// Clears the widget session. Wait for `true` before switching accounts.
+  Future<bool> reset() async => await _view?._reset() ?? false;
+}
+
+/// Displays the configured Bunloop website widget inside a Flutter app.
+class BunloopMessenger extends StatelessWidget {
+  /// [pageUrl] must point to the app-owned HTTPS page that installs Messenger.
+  const BunloopMessenger({
+    super.key,
+    required this.pageUrl,
+    this.controller,
+    this.onExternalLink,
+  });
+
+  final Uri pageUrl;
+  final BunloopMessengerController? controller;
+
+  /// Handles HTTPS links that leave the support page.
+  final ValueChanged<Uri>? onExternalLink;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_isHttps(pageUrl)) {
+      throw ArgumentError(
+        'Use the HTTPS page that installs Bunloop Messenger.',
+      );
+    }
+    final page = _canonical(pageUrl);
+    return _MessengerPage(
+      key: ValueKey(page),
+      page: page,
+      controller: controller,
+      onExternalLink: onExternalLink,
+    );
+  }
+}
+
+bool _isHttps(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.hasAuthority &&
+    uri.host.isNotEmpty &&
+    uri.userInfo.isEmpty;
+
+Uri _canonical(Uri uri) =>
+    (uri.path.isEmpty ? uri.replace(path: '/') : uri).normalizePath();
+
+class _MessengerPage extends StatefulWidget {
+  const _MessengerPage({
+    super.key,
+    required this.page,
+    this.controller,
+    this.onExternalLink,
+  });
+
+  final Uri page;
+  final BunloopMessengerController? controller;
+  final ValueChanged<Uri>? onExternalLink;
+
+  @override
+  State<_MessengerPage> createState() => _MessengerPageState();
+}
+
+enum _Load { loading, loaded, failed }
+
+class _MessengerPageState extends State<_MessengerPage> {
+  final _browser = WebViewController();
+  final _pending = <int, Completer<bool>>{};
+  int _nextRequest = 0;
+  _Load _state = _Load.loading;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?._view = this;
+    unawaited(_initialize());
+  }
+
+  @override
+  void didUpdateWidget(_MessengerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller?._view == this)
+        oldWidget.controller?._view = null;
+      widget.controller?._view = this;
+    }
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await _browser.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await _browser.addJavaScriptChannel(
+        'BunloopHost',
+        onMessageReceived: _receive,
+      );
+      await _browser.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final url = Uri.tryParse(request.url);
+            if (!request.isMainFrame ||
+                (url != null && _canonical(url) == widget.page)) {
+              return NavigationDecision.navigate;
+            }
+            if (url != null && _isHttps(url)) widget.onExternalLink?.call(url);
+            return NavigationDecision.prevent;
+          },
+          onPageFinished: (value) {
+            final url = Uri.tryParse(value);
+            if (_state == _Load.loading &&
+                url != null &&
+                _canonical(url) == widget.page) {
+              _setLoad(_Load.loaded);
+            }
+          },
+          onWebResourceError: (error) {
+            if (error.isForMainFrame ?? true) _setLoad(_Load.failed);
+          },
+          onHttpError: (error) {
+            final url = error.request?.uri;
+            if (_state == _Load.loading &&
+                url != null &&
+                _canonical(url) == widget.page) {
+              _setLoad(_Load.failed);
+            }
+          },
+        ),
+      );
+      if (mounted) await _load();
+    } catch (_) {
+      _setLoad(_Load.failed);
+    }
+  }
+
+  void _setLoad(_Load value) {
+    if (mounted && _state != value) setState(() => _state = value);
+  }
+
+  Future<void> _load() async {
+    _setLoad(_Load.loading);
+    try {
+      await _browser.loadRequest(widget.page);
+    } catch (_) {
+      _setLoad(_Load.failed);
+    }
+  }
+
+  String get _pageCheck =>
+      'location.href === ${jsonEncode(widget.page.toString())}';
+
+  Future<void> _command(String operation) async {
+    if (_state != _Load.loaded) return;
+    await _browser.runJavaScript(
+      'if ($_pageCheck) window.Bunloop?.$operation();',
+    );
+  }
+
+  Future<bool> _reset() async {
+    if (_state != _Load.loaded) return false;
+    final id = ++_nextRequest;
+    final response = Completer<bool>();
+    _pending[id] = response;
+    try {
+      await _browser.runJavaScript('''
+        (() => {
+          if (!($_pageCheck)) return;
+          const reply = (ok) => BunloopHost.postMessage(JSON.stringify({
+            type: 'bunloop-reset', id: $id, ok: ok === true
+          }));
+          Promise.resolve().then(() => window.Bunloop?.reset()).then(reply, () => reply(false));
+        })();
+      ''');
+      return await response.future.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => false,
+      );
+    } catch (_) {
+      return false;
+    } finally {
+      _pending.remove(id);
+    }
+  }
+
+  void _receive(JavaScriptMessage message) {
+    final Object? data;
+    try {
+      data = jsonDecode(message.message);
+    } on FormatException {
+      return;
+    }
+    if (data case {'type': 'bunloop-reset', 'id': int id, 'ok': bool ok}) {
+      _pending.remove(id)?.complete(ok);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.controller?._view == this) widget.controller?._view = null;
+    for (final response in _pending.values) {
+      response.complete(false);
+    }
+    _pending.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      WebViewWidget(controller: _browser),
+      if (_state == _Load.loading)
+        Semantics(
+          label: 'Loading Messenger',
+          child: ColoredBox(
+            color: const Color(0xfff5f6f8),
+            child: Stack(
+              children: [
+                PositionedDirectional(
+                  end: 16,
+                  bottom: 16,
+                  child: Container(
+                    width: 52,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: const Color(0xffdce0e5),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (_state == _Load.failed)
+        ColoredBox(
+          color: Theme.of(context).colorScheme.surface,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Messenger is unavailable.'),
+                TextButton(onPressed: _load, child: const Text('Try again')),
+              ],
+            ),
+          ),
+        ),
+    ],
+  );
+}

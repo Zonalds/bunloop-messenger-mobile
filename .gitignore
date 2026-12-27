@@ -4,6 +4,9 @@
 .kotlin/
 build/
 dist/
+node_modules/
+.dart_tool/
+flutter/pubspec.lock
 DerivedData/
 local.properties
 xcuserdata/
