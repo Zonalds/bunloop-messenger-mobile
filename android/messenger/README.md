@@ -13,3 +13,19 @@ setContentView(messenger)
 - `destroy()` releases the WebView. Call it when the Activity is destroyed or the view is permanently removed.
 
 Serve the support page over HTTPS and include its origin in the widget's allowed origins when restrictions are enabled. Keep account credentials on your server and follow the Bunloop website identity flow for signed-in customers.
+
+## Handle Inbox actions
+
+Enable Inbox in Messenger navigation and use a hosted widget release that
+supports Inbox routing to mobile. The callback runs on the main thread. Resolve
+the key through your authorized route map and call `complete` with the result.
+
+```kotlin
+val messenger = BunloopMessengerView(this, supportPageUrl) { key, complete ->
+    complete(key == "billing" && canViewBilling() && openBilling())
+}
+```
+
+For an asynchronous router, call `complete(true)` after it accepts the route
+or `complete(false)` if it cannot. Messenger keeps the notification readable
+when the route is unavailable.

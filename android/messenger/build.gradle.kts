@@ -37,7 +37,7 @@ publishing {
     publications.register<MavenPublication>("release") {
         groupId = "com.bunloop"
         artifactId = "messenger"
-        version = providers.gradleProperty("bunloopVersion").orElse("0.1.0").get()
+        version = providers.gradleProperty("bunloopVersion").orElse("0.2.0").get()
         artifact(documentationJar)
 
         pom {

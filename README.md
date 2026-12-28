@@ -20,7 +20,7 @@ Add Bunloop Messenger to your mobile app so customers can contact your team and 
 
 ## iOS
 
-In Xcode, choose **File → Add Package Dependencies** and enter `https://github.com/Zonalds/bunloop-messenger-mobile`. Select version `0.1.0` and add the `BunloopMessenger` product to your app target. This preview supports iOS 16 and later.
+In Xcode, choose **File → Add Package Dependencies** and enter `https://github.com/Zonalds/bunloop-messenger-mobile`. Select version `0.2.0` and add the `BunloopMessenger` product to your app target. This preview supports iOS 16 and later.
 
 ```swift
 import BunloopMessenger
@@ -44,11 +44,11 @@ The Android library supports Android 8.0 (API 26) and later. Include `mavenCentr
 
 ```kotlin
 dependencies {
-    implementation("com.bunloop:messenger:0.1.0")
+    implementation("com.bunloop:messenger:0.2.0")
 }
 ```
 
-[Android API guide](android/messenger/README.md) · [Maven Central package](https://central.sonatype.com/artifact/com.bunloop/messenger/0.1.0)
+[Android API guide](android/messenger/README.md) · [Maven Central package](https://central.sonatype.com/artifact/com.bunloop/messenger/0.2.0)
 
 ## Verify your integration
 
@@ -57,6 +57,27 @@ Open the launcher, send a message, and reply from Bunloop Inbox. With the panel 
 For signed-in visitors, follow the website widget's existing identity flow. Use the public App ID in the page and keep server credentials on your server. Wait for a successful `reset()` before changing accounts.
 
 In the initial iOS preview, focusing the message field can zoom the hosted widget and move **Send** offscreen. The keyboard layout fix will arrive through the hosted widget.
+
+## Handle Inbox actions
+
+Enable Inbox in your Messenger navigation. Use the route key defined in App
+Inbox with your app's authorized route map. The native SDK passes only the key
+through the current support page. Use a hosted Messenger version that supports
+Inbox routing to mobile.
+
+```swift
+let messenger = BunloopMessengerView(page: supportURL) { key in
+    guard key == "billing", canViewBilling() else { return false }
+    return await showBilling()
+}
+```
+
+An Android host returns the same result through its completion callback.
+See the [Android API guide](android/messenger/README.md#handle-inbox-actions).
+
+Open a test notification from the launcher preview. Check that the notification
+opens first. Select its action and verify that an authorized destination opens
+and an unavailable destination leaves the message readable.
 
 ## License
 

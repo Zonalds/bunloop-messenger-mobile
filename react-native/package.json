@@ -1,6 +1,6 @@
 {
   "name": "@bunloop/messenger-react-native",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Add Bunloop Messenger live chat and customer support to your React Native app.",
   "license": "Apache-2.0",
   "homepage": "https://bunloop.com/",

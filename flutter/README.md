@@ -47,4 +47,22 @@ Open Messenger and send a message, then reply from Bunloop Inbox. Close the pane
 
 Pass `onExternalLink` to handle HTTPS links that leave the support page. A `BunloopMessengerController` exposes `open()`, `close()`, and `reset()`. For signed-in visitors, use the existing website identity flow on the support page. Await `reset()` and require `true` before switching accounts. Keep server credentials on your server.
 
+## Handle Inbox actions
+
+Enable Inbox in Messenger and use a hosted widget release that supports Inbox
+routing to mobile. Resolve each route key against the current user's
+permissions. Return a boolean or a future boolean.
+
+```dart
+BunloopMessenger(
+  pageUrl: Uri.parse('https://example.com/mobile-support'),
+  onInboxNavigate: (key) async {
+    if (key != 'billing' || !canViewBilling()) return false;
+    return await openBilling();
+  },
+)
+```
+
+The notification remains readable when the destination is unavailable.
+
 [Installation and troubleshooting](https://bunloop.com/help/install-the-web-widget) · [Apache 2.0 license](LICENSE)

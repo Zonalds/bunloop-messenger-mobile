@@ -5,12 +5,16 @@ import { URL } from 'react-native-url-polyfill';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
 
+export type BunloopInboxRouteHandler = (routeKey: string) => boolean | Promise<boolean>;
+
 export interface BunloopMessengerProps {
   /** The app-owned HTTPS page that installs the Bunloop website widget. */
   pageUrl: string;
   style?: StyleProp<ViewStyle>;
   /** Handles HTTPS links opened by the page. Links stay outside the Messenger view. */
   onExternalLink?: (url: string) => void;
+  /** Resolves an Inbox action against the host app's authorized routes. */
+  onInboxNavigate?: BunloopInboxRouteHandler;
 }
 
 export interface BunloopMessengerHandle {
@@ -30,7 +34,7 @@ function httpsUrl(value: string): URL | null {
 }
 
 const MessengerPage = forwardRef<BunloopMessengerHandle, BunloopMessengerProps>(
-  function MessengerPage({ pageUrl, style, onExternalLink }, ref) {
+  function MessengerPage({ pageUrl, style, onExternalLink, onInboxNavigate }, ref) {
     const browser = useRef<WebView>(null);
     const nextRequest = useRef(0);
     const pending = useRef(new Map<number, (ok: boolean) => void>()).current;
@@ -71,7 +75,7 @@ const MessengerPage = forwardRef<BunloopMessengerHandle, BunloopMessengerProps>(
       }),
     }));
 
-    const receive = ({ nativeEvent: { url, data } }: WebViewMessageEvent) => {
+    const receive = async ({ nativeEvent: { url, data } }: WebViewMessageEvent) => {
       // Android's origin-aware bridge reports an origin. The legacy bridge
       // reports the top-level page URL even for messages sent by an iframe.
       const expected = Platform.OS === 'android' ? httpsUrl(pageUrl)?.origin : pageUrl;
@@ -79,6 +83,22 @@ const MessengerPage = forwardRef<BunloopMessengerHandle, BunloopMessengerProps>(
       try {
         const result = JSON.parse(data);
         if (result?.type === 'bunloop-reset') pending.get(result.id)?.(result.ok === true);
+        if (result?.type !== 'bunloop-inbox-route' ||
+            typeof result.id !== 'string' || !/^[a-f0-9]{32}$/.test(result.id) ||
+            typeof result.key !== 'string' || !/^[a-z][a-zA-Z0-9]{0,79}$/.test(result.key)) return;
+        const { id, key } = result;
+        let accepted = false;
+        try {
+          accepted = await onInboxNavigate?.(key) === true;
+        } catch {
+          // Messenger keeps the notification open when its destination is unavailable.
+        }
+        browser.current?.injectJavaScript(`
+          if (location.href === ${JSON.stringify(pageUrl)}) {
+            window.__bunloopMessengerInboxResult?.(${JSON.stringify(id)}, ${accepted});
+          }
+          true;
+        `);
       } catch {
         // The page can send messages unrelated to Messenger.
       }
@@ -102,6 +122,37 @@ const MessengerPage = forwardRef<BunloopMessengerHandle, BunloopMessengerProps>(
         }}
         onOpenWindow={({ nativeEvent }) => external(nativeEvent.targetUrl)}
         onMessage={receive}
+        injectedJavaScript={`
+          (() => {
+            if (window !== window.top || location.href !== ${JSON.stringify(pageUrl)} ||
+                window.__bunloopMessengerNavigateInbox) return;
+            const requests = new Map();
+            window.__bunloopMessengerInboxResult = (id, accepted) => {
+              requests.get(id)?.(accepted === true);
+            };
+            window.__bunloopMessengerNavigateInbox = (key) => new Promise((resolve) => {
+              if (typeof key !== 'string' || !/^[a-z][a-zA-Z0-9]{0,79}$/.test(key)) {
+                resolve(false);
+                return;
+              }
+              const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                (byte) => byte.toString(16).padStart(2, '0')).join('');
+              const settle = (ok) => {
+                clearTimeout(timer);
+                requests.delete(id);
+                resolve(ok);
+              };
+              const timer = setTimeout(() => settle(false), 30000);
+              requests.set(id, settle);
+              try {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'bunloop-inbox-route', id, key }));
+              } catch {
+                settle(false);
+              }
+            });
+          })();
+          true;
+        `}
         javaScriptEnabled
         domStorageEnabled
         mixedContentMode="never"

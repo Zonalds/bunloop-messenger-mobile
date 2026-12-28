@@ -45,4 +45,22 @@ Open Messenger and send a message, then reply from Bunloop Inbox. Close the pane
 
 An optional `ref` of type `BunloopMessengerHandle` exposes `open()`, `close()`, and `reset()`. For signed-in visitors, use the existing website identity flow on the support page. Await `reset()` and require `true` before switching accounts. Keep server credentials on your server.
 
+## Handle Inbox actions
+
+Enable Inbox in Messenger and use a hosted widget release that supports Inbox
+routing to mobile. Use the recipient's permissions to resolve each key.
+Return a boolean or a promise of a boolean.
+
+```tsx
+<BunloopMessenger
+  pageUrl="https://example.com/mobile-support"
+  onInboxNavigate={async (key) => {
+    if (key !== 'billing' || !canViewBilling()) return false;
+    return await openBilling();
+  }}
+/>
+```
+
+The notification remains readable when the destination is unavailable.
+
 [Installation and troubleshooting](https://bunloop.com/help/install-the-web-widget) · [Apache 2.0 license](LICENSE)

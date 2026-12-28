@@ -5,6 +5,9 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+/// Resolve an Inbox action against the host app's authorized routes.
+typedef BunloopInboxRouteHandler = FutureOr<bool> Function(String routeKey);
+
 /// Host controls for one mounted [BunloopMessenger] view.
 class BunloopMessengerController {
   _MessengerPageState? _view;
@@ -31,6 +34,7 @@ class BunloopMessenger extends StatelessWidget {
     required this.pageUrl,
     this.controller,
     this.onExternalLink,
+    this.onInboxNavigate,
   });
 
   final Uri pageUrl;
@@ -38,6 +42,7 @@ class BunloopMessenger extends StatelessWidget {
 
   /// Handles HTTPS links that leave the support page.
   final ValueChanged<Uri>? onExternalLink;
+  final BunloopInboxRouteHandler? onInboxNavigate;
 
   @override
   Widget build(BuildContext context) {
@@ -52,6 +57,7 @@ class BunloopMessenger extends StatelessWidget {
       page: page,
       controller: controller,
       onExternalLink: onExternalLink,
+      onInboxNavigate: onInboxNavigate,
     );
   }
 }
@@ -71,11 +77,13 @@ class _MessengerPage extends StatefulWidget {
     required this.page,
     this.controller,
     this.onExternalLink,
+    this.onInboxNavigate,
   });
 
   final Uri page;
   final BunloopMessengerController? controller;
   final ValueChanged<Uri>? onExternalLink;
+  final BunloopInboxRouteHandler? onInboxNavigate;
 
   @override
   State<_MessengerPage> createState() => _MessengerPageState();
@@ -87,6 +95,9 @@ class _MessengerPageState extends State<_MessengerPage> {
   final _browser = WebViewController();
   final _pending = <String, Completer<bool>>{};
   _Load _state = _Load.loading;
+  String? _inboxChannel;
+  int _lastInboxRequest = 0;
+  static final _routeKey = RegExp(r'^[a-z][a-zA-Z0-9]{0,79}$');
 
   @override
   void initState() {
@@ -114,6 +125,7 @@ class _MessengerPageState extends State<_MessengerPage> {
       );
       await _browser.setNavigationDelegate(
         NavigationDelegate(
+          onPageStarted: (_) => _inboxChannel = null,
           onNavigationRequest: (request) {
             final url = Uri.tryParse(request.url);
             if (!request.isMainFrame ||
@@ -125,10 +137,11 @@ class _MessengerPageState extends State<_MessengerPage> {
           },
           onPageFinished: (value) {
             final url = Uri.tryParse(value);
-            if (_state == _Load.loading &&
-                url != null &&
-                _canonical(url) == widget.page) {
-              _setLoad(_Load.loaded);
+            if (url != null && _canonical(url) == widget.page) {
+              if (_state == _Load.loading) _setLoad(_Load.loaded);
+              if (_state == _Load.loaded && _inboxChannel == null) {
+                unawaited(_attachInbox());
+              }
             }
           },
           onWebResourceError: (error) {
@@ -155,6 +168,7 @@ class _MessengerPageState extends State<_MessengerPage> {
   }
 
   Future<void> _load() async {
+    _inboxChannel = null;
     _setLoad(_Load.loading);
     try {
       await _browser.loadRequest(widget.page);
@@ -165,6 +179,54 @@ class _MessengerPageState extends State<_MessengerPage> {
 
   String get _pageCheck =>
       'location.href === ${jsonEncode(widget.page.toString())}';
+
+  String _requestToken() {
+    final random = Random.secure();
+    return base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+  }
+
+  Future<void> _attachInbox() async {
+    // The WebView's message channel can also be called by embedded frames.
+    // Give the current trusted top-level page its own channel token.
+    final channel = _requestToken();
+    _inboxChannel = channel;
+    _lastInboxRequest = 0;
+    try {
+      await _browser.runJavaScript('''
+        (() => {
+          if (window !== window.top || !($_pageCheck)) return;
+          const requests = new Map();
+          let nextId = 0;
+          window.__bunloopMessengerInboxResult = (channel, id, accepted) => {
+            if (channel === ${jsonEncode(channel)}) requests.get(id)?.(accepted === true);
+          };
+          window.__bunloopMessengerNavigateInbox = (key) => new Promise((resolve) => {
+            if (typeof key !== 'string' || !/^[a-z][a-zA-Z0-9]{0,79}\$/.test(key)) {
+              resolve(false);
+              return;
+            }
+            const id = ++nextId;
+            const settle = (ok) => {
+              clearTimeout(timer);
+              requests.delete(id);
+              resolve(ok);
+            };
+            const timer = setTimeout(() => settle(false), 30000);
+            requests.set(id, settle);
+            try {
+              BunloopHost.postMessage(JSON.stringify({
+                type: 'bunloop-inbox-route', channel: ${jsonEncode(channel)}, id, key
+              }));
+            } catch {
+              settle(false);
+            }
+          });
+        })();
+      ''');
+    } catch (_) {
+      if (_inboxChannel == channel) _inboxChannel = null;
+    }
+  }
 
   Future<void> _command(String operation) async {
     if (_state != _Load.loaded) return;
@@ -177,8 +239,7 @@ class _MessengerPageState extends State<_MessengerPage> {
     if (_state != _Load.loaded) return false;
     // The JavaScript channel is also visible to embedded frames. Only the
     // injected top-level script receives this one-time reset identifier.
-    final random = Random.secure();
-    final id = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+    final id = _requestToken();
     final response = Completer<bool>();
     _pending[id] = response;
     try {
@@ -212,10 +273,43 @@ class _MessengerPageState extends State<_MessengerPage> {
     if (data case {'type': 'bunloop-reset', 'id': String id, 'ok': bool ok}) {
       _pending.remove(id)?.complete(ok);
     }
+    if (data case {
+      'type': 'bunloop-inbox-route',
+      'channel': String channel,
+      'id': int id,
+      'key': String key,
+    }) {
+      if (channel != _inboxChannel ||
+          id <= _lastInboxRequest ||
+          !_routeKey.hasMatch(key))
+        return;
+      _lastInboxRequest = id;
+      unawaited(_navigateInbox(channel, id, key));
+    }
+  }
+
+  Future<void> _navigateInbox(String channel, int id, String key) async {
+    var accepted = false;
+    try {
+      accepted = await widget.onInboxNavigate?.call(key) == true;
+    } catch (_) {
+      // Keep the notification readable if the host cannot open its route.
+    }
+    if (!mounted || _inboxChannel != channel) return;
+    try {
+      await _browser.runJavaScript('''
+        if ($_pageCheck) {
+          window.__bunloopMessengerInboxResult?.(${jsonEncode(channel)}, $id, $accepted);
+        }
+      ''');
+    } catch (_) {
+      // The view may close before the result can be returned.
+    }
   }
 
   @override
   void dispose() {
+    _inboxChannel = null;
     if (widget.controller?._view == this) widget.controller?._view = null;
     for (final response in _pending.values) {
       response.complete(false);
